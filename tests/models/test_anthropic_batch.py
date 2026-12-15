@@ -13,7 +13,17 @@ from typing import Any
 import pytest
 from inline_snapshot import snapshot
 
-from pydantic_ai import Agent, ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai import (
+    Agent,
+    Citation,
+    ContentCitationAnchor,
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    UserPromptPart,
+    WebCitationSource,
+)
 from pydantic_ai.capabilities import BatchModelRequests, NativeTool
 from pydantic_ai.exceptions import (
     ModelAPIError,
@@ -799,3 +809,69 @@ def test_anthropic_batch_credential_tells_clients_apart_without_secrets() -> Non
 
     assert credential('first-key') == credential('first-key') != credential('second-key')
     assert 'first-key' not in credential('first-key')
+
+
+async def test_anthropic_batch_decode_cites_page_fetched_in_earlier_turn(allow_model_requests: None) -> None:
+    """`batch_decode` resolves a `char_location` citation of an earlier Web Fetch page to its URL, like `request()`."""
+    fetched_url = 'https://www.iana.org/help/example-domains'
+    page_text = 'Example domains are reserved for documentation.'
+    history: list[ModelMessage] = [
+        ModelRequest(parts=[UserPromptPart('Fetch the page.')]),
+        ModelResponse(
+            parts=[
+                NativeToolCallPart(
+                    'web_fetch', {'url': fetched_url}, tool_call_id='srvtoolu_1', provider_name='anthropic'
+                ),
+                NativeToolReturnPart(
+                    'web_fetch',
+                    {
+                        'type': 'web_fetch_result',
+                        'url': fetched_url,
+                        'content': {
+                            'type': 'document',
+                            'source': {'type': 'text', 'media_type': 'text/plain', 'data': page_text},
+                            'title': 'Example Domains',
+                            'citations': None,
+                        },
+                    },
+                    tool_call_id='srvtoolu_1',
+                    provider_name='anthropic',
+                ),
+                TextPart('Fetched.'),
+            ],
+            provider_name='anthropic',
+        ),
+        ModelRequest(parts=[UserPromptPart('Quote the page with a citation.')]),
+    ]
+    citation = {
+        'type': 'char_location',
+        'cited_text': page_text,
+        'document_index': 0,
+        'document_title': 'Example Domains',
+        'start_char_index': 0,
+        'end_char_index': len(page_text),
+    }
+    reply = _message([{'type': 'text', 'text': 'It is reserved.', 'citations': [citation]}])
+    model = _fake_model(_FakeBatchAPI(message=reply))
+    settings = AnthropicModelSettings(max_tokens=1024)
+
+    direct = await model.request(history, settings, ModelRequestParameters())
+    decoded = model.batch_decode(
+        BatchResult(custom_id='item', status='succeeded', body=json.dumps({'type': 'succeeded', 'message': reply})),
+        BatchRequest(custom_id='item', messages=history, model_settings=settings),
+    )
+
+    assert decoded.parts == direct.parts
+    assert decoded.parts == [
+        TextPart(
+            content='It is reserved.',
+            provider_name='anthropic',
+            provider_details={'citations': [{**citation, 'file_id': None}]},
+            citations=[
+                Citation(
+                    sources=[WebCitationSource(url=fetched_url, title='Example Domains', excerpts=[page_text])],
+                    anchor=ContentCitationAnchor(start=0, end=len('It is reserved.')),
+                )
+            ],
+        )
+    ]
