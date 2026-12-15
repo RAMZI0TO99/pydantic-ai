@@ -151,7 +151,7 @@ with try_import() as imports_successful:
         ResponseFunctionWebSearch,
         ResponseQueuedEvent,
     )
-    from openai.types.responses.response import IncompleteDetails
+    from openai.types.responses.response import IncompleteDetails, Moderation
     from openai.types.responses.response_compaction_item import ResponseCompactionItem
     from openai.types.responses.response_function_web_search import ActionSearch
     from openai.types.responses.response_output_message import Content, ResponseOutputMessage
@@ -16454,6 +16454,101 @@ async def test_stream_response_incomplete_finish_reason_length(allow_model_reque
 
     assert response.finish_reason == 'length'
     assert (response.provider_details or {}).get('finish_reason') == 'max_output_tokens'
+
+
+async def test_stream_response_incomplete_preserves_moderation(allow_model_requests: None):
+    """A terminal `response.incomplete` surfaces `provider_details['moderation']`, matching `request()`."""
+
+    moderation_result: dict[str, Any] = {
+        'type': 'moderation_result',
+        'model': 'omni-moderation-latest',
+        'flagged': False,
+        'categories': {
+            'harassment': False,
+            'harassment/threatening': False,
+            'hate': False,
+            'hate/threatening': False,
+            'illicit': False,
+            'illicit/violent': False,
+            'self-harm': False,
+            'self-harm/instructions': False,
+            'self-harm/intent': False,
+            'sexual': False,
+            'sexual/minors': False,
+            'violence': False,
+            'violence/graphic': False,
+        },
+        'category_scores': {
+            'harassment': 0.0001,
+            'harassment/threatening': 0.0001,
+            'hate': 0.0001,
+            'hate/threatening': 0.0001,
+            'illicit': 0.0001,
+            'illicit/violent': 0.0001,
+            'self-harm': 0.0001,
+            'self-harm/instructions': 0.0001,
+            'self-harm/intent': 0.0001,
+            'sexual': 0.0001,
+            'sexual/minors': 0.0001,
+            'violence': 0.0001,
+            'violence/graphic': 0.0001,
+        },
+        'category_applied_input_types': {
+            'harassment': ['text'],
+            'harassment/threatening': ['text'],
+            'hate': ['text'],
+            'hate/threatening': ['text'],
+            'illicit': ['text'],
+            'illicit/violent': ['text'],
+            'self-harm': ['text'],
+            'self-harm/instructions': ['text'],
+            'self-harm/intent': ['text'],
+            'sexual': ['text'],
+            'sexual/minors': ['text'],
+            'violence': ['text'],
+            'violence/graphic': ['text'],
+        },
+    }
+    moderation = Moderation.model_validate({'input': moderation_result, 'output': moderation_result})
+
+    incomplete_response = response_message([])
+    incomplete_response.status = 'incomplete'
+    incomplete_response.incomplete_details = IncompleteDetails(reason='max_output_tokens')
+    incomplete_response.moderation = moderation
+
+    non_stream_client = MockOpenAIResponses.create_mock(incomplete_response)
+    non_stream_model = OpenAIResponsesModel('gpt-4o', provider=OpenAIProvider(openai_client=non_stream_client))
+    non_stream_response = await non_stream_model.request(
+        [ModelRequest(parts=[UserPromptPart(content='hello')])],
+        model_settings=None,
+        model_request_parameters=ModelRequestParameters(),
+    )
+
+    stream_client = MockOpenAIResponses.create_mock_stream(
+        [
+            resp.ResponseIncompleteEvent(
+                response=incomplete_response,
+                type='response.incomplete',
+                sequence_number=0,
+            ),
+        ]
+    )
+    stream_model = OpenAIResponsesModel('gpt-4o', provider=OpenAIProvider(openai_client=stream_client))
+    async with stream_model.request_stream(
+        [ModelRequest(parts=[UserPromptPart(content='hello')])],
+        model_settings=None,
+        model_request_parameters=ModelRequestParameters(),
+    ) as streamed:
+        async for _ in streamed:
+            pass
+    stream_response = streamed.get()
+
+    assert non_stream_response.finish_reason == 'length'
+    assert stream_response.finish_reason == 'length'
+    assert (non_stream_response.provider_details or {}).get('finish_reason') == 'max_output_tokens'
+    assert (stream_response.provider_details or {}).get('finish_reason') == 'max_output_tokens'
+    assert (non_stream_response.provider_details or {}).get('moderation') == moderation.model_dump()
+    assert (stream_response.provider_details or {}).get('moderation') == moderation.model_dump()
 
 
 async def test_stream_response_failed_finish_reason_error(allow_model_requests: None):

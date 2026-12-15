@@ -185,6 +185,11 @@ class OpenAIResponsesStreamedResponse(StreamedResponse):
             }
         if (store := echoed_store(response, self._model_settings)) is not None:
             self.provider_details = {**(self.provider_details or {}), 'store': store}
+        if response.moderation:
+            self.provider_details = {
+                **(self.provider_details or {}),
+                'moderation': response.moderation.model_dump(),
+            }
         # Merged last so built-in provider details win on collisions, as in `_process_response`; those set later in
         # the stream, like `finish_reason`, do too.
         if hook_provider_details := self._process_provider_details(response):
@@ -377,12 +382,6 @@ class OpenAIResponsesStreamedResponse(StreamedResponse):
                     'finish_reason': raw_finish_reason,
                 }
                 self.finish_reason = RESPONSES_FINISH_REASON_MAP.get(raw_finish_reason)
-
-        if chunk.response.moderation:
-            self.provider_details = {
-                **(self.provider_details or {}),
-                'moderation': chunk.response.moderation.model_dump(),
-            }
 
     def _map_created(self, chunk: responses.ResponseCreatedEvent) -> None:
         self._set_state(chunk.response.status)
